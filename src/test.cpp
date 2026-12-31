@@ -42,6 +42,14 @@ int selfTest() {
     J j;
     check(parseJson("{\"a\":[1,2,{\"b\":\"x\\u00e9\\n\"}],\"c\":true}", j) && j["a"].at(2)["b"].str() == "x\xC3\xA9\n" && j["c"].yes(), "reads JSON");
     check(!parseJson("{\"a\":[1,2", j), "notices an unfinished line");
+    std::string mcpAnswer(const std::string&);
+    check(has(mcpAnswer("{\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}"), "\"protocolVersion\":\"2025-06-18\""), "the tool server says hello");
+    check(parseJson(mcpAnswer("{\"id\":\"a\",\"method\":\"tools/list\"}"), j) && j["result"]["tools"].size() == 2 && j["id"].str() == "a", "the tool server lists two tools");
+    auto call = [](const char* n, const char* a) { return mcpAnswer(std::string("{\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"") + n + "\",\"arguments\":" + a + "}}"); };
+    check(has(call("draw", "{\"shapes\":[{\"type\":\"circle\",\"x\":5,\"y\":5,\"r\":3,\"fill\":\"#fc0\"}]}"), "Drawn: 1 piece."), "draws a circle");
+    check(has(call("draw", "{\"shapes\":[{\"type\":\"polygon\",\"points\":[[1,2]]}]}"), "isError"), "refuses a broken shape");
+    check(has(call("build", "{\"parts\":[{\"type\":\"box\",\"w\":2},{\"type\":\"cone\"}]}"), "Built: 2 pieces."), "builds two parts");
+    check(mcpAnswer("{\"method\":\"notifications/initialized\"}").empty(), "stays quiet when no answer is wanted");
     printf(bad ? "%d checks failed\n" : "All checks passed\n", bad);
     fflush(stdout);
     return bad;

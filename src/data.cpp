@@ -318,6 +318,10 @@ static std::string pretty(std::string n) {
     for (char& c : n) if (c == '_' || c == '-') c = ' ';
     return n;
 }
+// the two drawing tools of this program, whatever name the server was given
+static bool isArt(const std::string& n) {
+    return startsWith(n, "mcp__") && has(lower(n), "live") && (endsWith(n, "__draw") || endsWith(n, "__build"));
+}
 static std::string sentenceFor(const std::string& n, const J& in) {
     auto f = [&](const char* k) { return fileName(in[k].str()); };
     bool m;
@@ -352,6 +356,10 @@ static std::string sentenceFor(const std::string& n, const J& in) {
     if (has(n, "update_plan") || n == "TodoWrite") return "Planning the next steps";
     if (has(n, "wrap_up")) return "Writing up the result";
     if (has(n, "start_session")) return "Starting another session";
+    if (isArt(n)) {
+        std::string t = hideSecrets(oneLine(in["title"].str(), 80));
+        return (endsWith(n, "__build") ? "Building in 3D" : "Drawing") + (t.empty() ? "" : ": " + t);
+    }
     if (has(n, "Roblox_Studio")) return "Working in Roblox Studio (" + pretty(n.substr(n.rfind("__") + 2)) + ")";
     if (has(n, "Browser") || has(n, "in-chrome")) return "Using the browser";
     if (has(n, "computer-use")) return "Using the screen";
@@ -374,6 +382,7 @@ void Data::settings(const std::string& file) {
         if (n == "busy") busyPath = v;
         else if (n == "flag") flagPath = v;
         else if (n == "flag_text") flagText = v;
+        else if (n == "typing") typing = lower(v) != "off";
     }
 }
 void Data::init() {
@@ -620,6 +629,7 @@ void Data::fileChanged(Sess& s, const std::string& path, i64 ts, int add, int de
 }
 CodeEv& Data::pushCode(Sess& s, CodeEv e) {
     if (e.id == 0) e.id = nextId++;
+    if (!e.born && nowMs() - e.ts < 20000) e.born = nowMs();
     if (e.file.empty()) e.file = fileName(e.path);
     if (e.lines.size() > 900) {
         e.note = std::to_string(e.lines.size() - 900) + " more lines are not shown";
@@ -904,6 +914,32 @@ void Data::startTool(Sess& s, const J& b, i64 ts, bool live) {
             if (!s.time.empty() && s.time.front().k == TimeEv::Built) { s.time.front().n++; s.time.front().end = ts; s.time.front().text = t.sentence; }
             else note(s, e);
         }
+    } else if (isArt(n)) {
+        const Canvas* last = s.art.empty() ? nullptr : &s.art.front();
+        bool fresh = newArt(in, last);
+        Canvas c;
+        if (!fresh) c = *last;
+        size_t a0 = c.shapes.size(), b0 = c.parts.size();
+        std::string why;
+        int k = 0;
+        if (addArt(in, c, why, k)) {
+            // one piece after the other, a call never longer than about two seconds
+            i64 now = nowMs(), at = 0, step = std::clamp<i64>(1800 / std::max(1, k), 5, 260);
+            if (live && now - ts < 20000) at = std::max(now, c.done);
+            auto turn = [&] { i64 r = at; if (at) at += step; return r; };
+            for (size_t i = a0; i < c.shapes.size(); i++) c.shapes[i].at = turn();
+            for (size_t i = b0; i < c.parts.size(); i++) c.parts[i].at = turn();
+            if (at) c.done = at + 250;
+            c.ts = ts;
+            if (fresh) {
+                c.id = nextId++;
+                s.art.push_front(std::move(c));
+                if (s.art.size() > 12) s.art.pop_back();
+                TimeEv e;
+                e.ts = ts; e.k = TimeEv::Built; e.text = t.sentence;
+                note(s, e);
+            } else s.art.front() = std::move(c);
+        }
     } else if (n == "SendUserFile") {
         for (auto& f : in["files"].a) addMade(s, toWinPath(f.str(), s.cwd), 0, true);
         TimeEv e;
@@ -995,7 +1031,7 @@ void Data::endTool(Sess& s, const std::string& id, bool err, const J& res, const
             }
             if (live) snapshot(e.path);
             if (e.lines.empty()) continue;
-            for (auto it = s.code.begin(); it != s.code.end(); ++it) if (it->tool == id && !it->script && keyOf(it->path) == keyOf(e.path)) { e.id = it->id; s.code.erase(it); break; }
+            for (auto it = s.code.begin(); it != s.code.end(); ++it) if (it->tool == id && !it->script && keyOf(it->path) == keyOf(e.path)) { e.id = it->id; e.born = it->born; s.code.erase(it); break; }
             if (!e.id) fileChanged(s, e.path, ts, e.add, e.del);
             pushCode(s, std::move(e));
         }

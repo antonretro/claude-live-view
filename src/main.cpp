@@ -121,6 +121,18 @@ static void history() {
                 Sess& m = *D.ss[j.idx];
                 i64 cut = j.firstTs ? j.firstTs : nowMs();
                 for (auto& t : s->time) if (t.ts < cut) { t.sess = m.idx; t.id = D.nextId++; m.time.push_back(t); }
+                for (auto& c : s->art) if (c.ts < cut && m.art.size() < 12) {
+                    // a drawing that goes on after the cut stays one drawing
+                    if (!m.art.empty() && &c == &s->art.front() && m.art.back().title == c.title && m.art.back().solid == c.solid) {
+                        auto& b = m.art.back();
+                        b.shapes.insert(b.shapes.begin(), c.shapes.begin(), c.shapes.end());
+                        b.parts.insert(b.parts.begin(), c.parts.begin(), c.parts.end());
+                        b.version++;
+                        continue;
+                    }
+                    c.id = D.nextId++;
+                    m.art.push_back(std::move(c));
+                }
                 size_t lines = 0;
                 for (auto& c : m.code) lines += c.lines.size();
                 for (auto& c : s->code) if (c.ts < cut && lines < 5000 && m.code.size() < 80) { c.id = D.nextId++; lines += c.lines.size(); m.code.push_back(std::move(c)); }
@@ -147,7 +159,9 @@ static void history() {
 // ------------------------------------------------------- waiting for changes
 
 struct Watch {
-    HANDLE dir = INVALID_HANDLE_VALUE, ev = nullptr;
+    HANDLE dir = INVALID_HANDLE_VALUE;
+    // always there, also for a folder that is not watched: waiting on a missing one fails at once, over and over
+    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     OVERLAPPED ov{};
     bool sub = false, armed = false;
     DWORD what = 0;
@@ -155,7 +169,6 @@ struct Watch {
     std::vector<DWORD> buf;
     void open(const std::string& r, bool s, DWORD w, size_t bytes) {
         root = r; sub = s; what = w;
-        if (!ev) ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         buf.resize(bytes / 4);
         dir = CreateFileW(W(r).c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                           FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, nullptr);
@@ -235,6 +248,7 @@ static void worker() {
         }
         DWORD r = WaitForMultipleObjects(5, h, FALSE, wait);
         if (quitting) break;
+        if (r == WAIT_FAILED) { Sleep(1000); continue; }
         if (r == WAIT_OBJECT_0) {
             if (paused) {
                 // minimised: stop listening altogether until the window is back
@@ -415,7 +429,7 @@ struct Hit { R r; std::function<void()> f; };
 static std::vector<Hit> hits;
 static R clipNow;
 static int sel = -1, tab = 4, madeFilter = -1;
-static float scrollY[5] = {}, sideScroll = 0, contentH = 0, viewH = 0, sideH = 0;
+static float scrollY[6] = {}, sideScroll = 0, contentH = 0, viewH = 0, sideH = 0;
 static R viewR, sideR;
 static u64 anchorId = 0;
 static float anchorDy = 0;
@@ -429,6 +443,23 @@ static POINT dragAt;
 static Player* player;
 static HWND videoWnd;
 static R playBar;
+// What moves at the moment. Only this part of the window is drawn again for it.
+static R animR, viewAll;
+static bool animOn = false, onlyAnim = false, still = false;
+static void moving(R r) {
+    r = rc(std::max(r.left, viewAll.left), std::max(r.top, viewAll.top), std::min(r.right, viewAll.right), std::min(r.bottom, viewAll.bottom));
+    if (r.right <= r.left || r.bottom <= r.top) return;
+    animR = animOn ? rc(std::min(r.left, animR.left), std::min(r.top, animR.top), std::max(r.right, animR.right), std::max(r.bottom, animR.bottom)) : r;
+    animOn = true;
+}
+// the drawing page
+static u64 artPick = 0, artMeshId = 0, artMeshVer = 0;
+static int artShown = -1;
+static Prev artView;
+static Mesh artMesh;
+static R artR;
+static bool artSolid = false, artDrag = false, artDirty = true;
+static float artYaw = 0.6f, artPitch = 0.32f, artZoom = 1;
 
 static ID2D1SolidColorBrush* ink(Col c) { br->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a)); return br; }
 static void box(R r, Col c, float rad = 0) {
@@ -536,7 +567,7 @@ static const Sess& topOf(const Sess& s) { return s.parent >= 0 ? *D.ss[s.parent]
 static bool mine(const Sess& s) { return sel < 0 || s.idx == sel || s.parent == sel; }
 
 static void redraw() { if (hwnd) InvalidateRect(hwnd, nullptr, FALSE); }
-static void pick(int i) { sel = i; std::fill(scrollY, scrollY + 5, 0.f); anchorId = 0; redraw(); }
+static void pick(int i) { sel = i; std::fill(scrollY, scrollY + 6, 0.f); anchorId = 0; redraw(); }
 static void setTab(int t) { tab = t; anchorId = 0; wantOutput = tab == 1 && !paused; SetEvent(wake); redraw(); }
 
 static void closeView() {
@@ -666,10 +697,33 @@ static void codeCard(const CodeEv& e, const Sess& s, float x0, float x1, float y
     y += 62;
     int n = (int)e.lines.size(), base = e.script ? 9 : 26, lim = e.open ? n : base;
     int shownN = std::min(n, lim);
+    // New code is written out letter by letter: at least 400 a second, four seconds at most.
+    i64 left = -1;
+    if (D.typing && !still && e.born && nowMs() - e.born < 4000 && !e.open) {
+        i64 all = 0, gone = nowMs() - e.born;
+        for (int i = 0; i < shownN; i++) if (e.lines[i].k == '+' || e.script) all += (i64)e.lines[i].t.size() + 1;
+        left = gone * std::max<i64>(400, all * 10 / 38) / 1000;
+        if (left >= all) left = -1; else moving(r);
+    }
     int from = std::max(0, (int)((clipNow.top - y) / 22)), to = std::min(shownN, (int)((clipNow.bottom - y) / 22) + 1);
+    if (left >= 0) for (int i = 0; i < from; i++) if (e.lines[i].k == '+' || e.script) left = std::max<i64>(0, left - (i64)e.lines[i].t.size() - 1);
+    bool typed = left >= 0;
     for (int i = from; i < to; i++) {
         auto& l = e.lines[i];
         float ly = y + i * 22;
+        if (typed && (l.k == '+' || e.script)) {
+            if (left <= 0) continue;
+            if (left <= (i64)l.t.size()) {
+                std::string part = cutUtf8(l.t, (size_t)left);
+                left = 0;
+                if (!e.script) box(rc(x0 + 10, ly, x1 - 10, ly + 22), ADDBG);
+                text(part, rc(x0 + 82, ly, x1 - 14, ly + 22), MONO, e.script ? c8(212, 206, 226) : ADDT);
+                float cx = x0 + 83 + (part.empty() ? 0 : widthOf(part, MONO));
+                if (cx < x1 - 16) box(rc(cx, ly + 3, cx + 8, ly + 19), TEXT);
+                continue;
+            }
+            left -= (i64)l.t.size() + 1;
+        }
         R lr = rc(x0 + 10, ly, x1 - 10, ly + 22);
         if (l.k == '+' && !e.script) box(lr, ADDBG);
         else if (l.k == '-') box(lr, DELBG);
@@ -910,6 +964,113 @@ static std::string lineOf(const Sess& s, Mood m, i64* since) {
     return line;
 }
 
+// One flat drawing, as far as it has appeared.
+static void drawShapes(const Canvas& c, R v, i64 now) {
+    float k = std::min((v.right - v.left) / c.w, (v.bottom - v.top) / c.h);
+    float ox = (v.left + v.right - c.w * k) / 2, oy = v.top;
+    auto col = [](uint32_t x, float a) { Col q = c8(x >> 16 & 255, x >> 8 & 255, x & 255); q.a = a; return q; };
+    R page = rc(ox, oy, ox + c.w * k, oy + c.h * k);
+    box(page, col(c.bg, 1));
+    rt->PushAxisAlignedClip(page, D2D1_ANTIALIAS_MODE_ALIASED);
+    D2D1_MATRIX_3X2_F old;
+    rt->GetTransform(&old);
+    rt->SetTransform(D2D1::Matrix3x2F(k, 0, 0, k, ox, oy) * *D2D1::Matrix3x2F::ReinterpretBaseType(&old));
+    static ID2D1StrokeStyle* round;
+    if (!round) fac->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_LINE_JOIN_ROUND), nullptr, 0, &round);
+    for (auto& s : c.shapes) {
+        if (now < s.at) continue;
+        float t = s.at ? std::min(1.f, (now - s.at + 40) / 250.f) : 1;
+        if (s.k == Shape::Rect || s.k == Shape::Ellipse) {
+            R r = rc(s.x, s.y, s.x + s.w, s.y + s.h);
+            auto el = D2D1::Ellipse(D2D1::Point2F(s.x + s.w / 2, s.y + s.h / 2), s.w / 2, s.h / 2);
+            if (s.filled) { if (s.k == Shape::Rect) rt->FillRectangle(r, ink(col(s.fill, t))); else rt->FillEllipse(el, ink(col(s.fill, t))); }
+            if (s.line) { if (s.k == Shape::Rect) rt->DrawRectangle(r, ink(col(s.color, t)), s.thick, round); else rt->DrawEllipse(el, ink(col(s.color, t)), s.thick); }
+        } else if (s.k == Shape::Text) {
+            std::wstring w = W(cutUtf8(s.text, std::max<size_t>(1, (size_t)(s.text.size() * t))));
+            IDWriteTextLayout* l = nullptr;
+            if (SUCCEEDED(dw->CreateTextLayout(w.c_str(), (UINT32)w.size(), fm[F17], 10000, 1000, &l))) {
+                l->SetFontSize(s.size, {0, (UINT32)w.size()});
+                l->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                l->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+                rt->DrawTextLayout(D2D1::Point2F(s.x, s.y), l, ink(col(s.line ? s.color : s.fill, 1)));
+                l->Release();
+            }
+        } else if (s.filled) {
+            ID2D1PathGeometry* g = nullptr;
+            ID2D1GeometrySink* k2 = nullptr;
+            if (SUCCEEDED(fac->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&k2))) {
+                k2->BeginFigure(D2D1::Point2F(s.pts[0].first, s.pts[0].second), D2D1_FIGURE_BEGIN_FILLED);
+                for (size_t i = 1; i < s.pts.size(); i++) k2->AddLine(D2D1::Point2F(s.pts[i].first, s.pts[i].second));
+                k2->EndFigure(D2D1_FIGURE_END_CLOSED);
+                k2->Close();
+                rt->FillGeometry(g, ink(col(s.fill, t)));
+            }
+            if (k2) k2->Release();
+            if (g) g->Release();
+        }
+        if (s.line && !s.pts.empty()) {
+            // the pen moves along the line
+            auto p = s.pts;
+            if (s.k == Shape::Polygon) p.push_back(p[0]);
+            float all = 0;
+            for (size_t i = 1; i < p.size(); i++) all += hypotf(p[i].first - p[i - 1].first, p[i].second - p[i - 1].second);
+            float go = all * t;
+            for (size_t i = 1; i < p.size() && go > 0; i++) {
+                float d = hypotf(p[i].first - p[i - 1].first, p[i].second - p[i - 1].second), q = d > go ? go / d : 1;
+                rt->DrawLine(D2D1::Point2F(p[i - 1].first, p[i - 1].second), D2D1::Point2F(p[i - 1].first + (p[i].first - p[i - 1].first) * q, p[i - 1].second + (p[i].second - p[i - 1].second) * q), ink(col(s.color, 1)), s.thick, round);
+                go -= d;
+            }
+        }
+    }
+    rt->SetTransform(old);
+    rt->PopAxisAlignedClip();
+}
+static void drawArt(R v) {
+    struct Row { const Canvas* c; const Sess* s; };
+    std::vector<Row> l;
+    for (auto& s : D.ss) if (mine(*s)) for (auto& c : s->art) l.push_back({&c, s.get()});
+    std::stable_sort(l.begin(), l.end(), [](const Row& a, const Row& b) { return a.c->ts > b.c->ts; });
+    contentH = 0;
+    artSolid = false;
+    artR = rc(0, 0, 0, 0);
+    if (l.empty()) {
+        text("Nothing was drawn here today.", rc(v.left, v.top + 40, v.right, v.top + 80), F17, DIM, 1);
+        text("Once Claude has the drawing tools of this program, you can watch it draw and build here.", rc(v.left, v.top + 76, v.right, v.top + 110), F15, FAINT, 1);
+        return;
+    }
+    Row now = l[0];
+    for (auto& r : l) if (r.c->id == artPick) now = r;
+    float x = v.left;
+    for (size_t i = 0; i < l.size() && l.size() > 1; i++) {
+        std::string t = l[i].c->title.empty() ? clockText(l[i].c->ts) : oneLine(l[i].c->title, 26);
+        if (x + widthOf(t, F15B) + 32 > v.right) break;
+        u64 id = i ? l[i].c->id : 0;          // the first one always follows the newest
+        x += button(t, x, v.top, l[i].c == now.c, [id] { artPick = id; artYaw = 0.6f; artPitch = 0.32f; artZoom = 1; redraw(); }, 36) + 8;
+    }
+    if (l.size() > 1) v.top += 48;
+    const Canvas& c = *now.c;
+    std::string sub = clockText(c.ts) + "   \xC2\xB7   " + nameOf(topOf(*now.s)) + "   \xC2\xB7   " + std::to_string(c.shapes.size() + c.parts.size()) + " pieces" + (c.solid ? "   \xC2\xB7   drag to turn, wheel for closer" : "");
+    text(c.title.empty() ? "Drawing" : c.title, rc(v.left, v.top, v.right, v.top + 28), F17B, TEXT);
+    text(sub, rc(v.left, v.top + 26, v.right, v.top + 50), F13, DIM);
+    artR = rc(v.left, v.top + 58, v.right, v.bottom);
+    if (artR.bottom - artR.top < 60) return;
+    i64 t = still ? c.done : nowMs();
+    if (t < c.done) moving(artR);
+    if (!c.solid) { drawShapes(c, artR, t); return; }
+    artSolid = true;
+    int shown = 0;
+    for (auto& p : c.parts) shown += t >= p.at;
+    float k = dpiF * zoomF;
+    int w = std::max(16, (int)((artR.right - artR.left) * k)), h = std::max(16, (int)((artR.bottom - artR.top) * k));
+    if (artDirty || artMeshId != c.id || artMeshVer != c.version || artShown != shown || !artView.bmp || artView.im.w != w || artView.im.h != h) {
+        if (artMeshId != c.id || artMeshVer != c.version || artShown != shown) partsMesh(c, t, artMesh);
+        artMeshId = c.id; artMeshVer = c.version; artShown = shown; artDirty = false;
+        if (artView.bmp) { artView.bmp->Release(); artView.bmp = nullptr; }
+        drawMesh(artMesh, w, h, artYaw, artPitch, artZoom, !artDrag && t >= c.done, artView.im);
+    }
+    if (ID2D1Bitmap* b = bitmap(artView)) rt->DrawBitmap(b, artR, 1, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+}
+
 static void drawOverview(R v) {
     int busy, wait;
     auto all = sessionList(busy, wait);
@@ -933,6 +1094,7 @@ static void drawOverview(R v) {
             int bg = 0;
             for (auto& q : s.cmds) if (q.st == CmdEv::Background && ++bg <= 4) rows.push_back({"In the background", q.desc, WARNC});
             if (bg > 4) rows.push_back({"", "and " + std::to_string(bg - 4) + " more in the background", WARNC});
+            if (!s.art.empty() && nowMs() - s.art.front().ts < 10 * 60000) rows.push_back({s.art.front().solid ? "Building in 3D" : "Drawing", s.art.front().title + "  " + clockText(s.art.front().ts), OKC});
             if (!s.code.empty() && m != Earlier) {
                 auto& e = s.code.front();
                 rows.push_back({"Last code", (e.script && !e.note.empty() ? e.note : e.file) + "  " + clockText(e.ts), DIM});
@@ -1137,9 +1299,14 @@ static void draw() {
         if (!s.said.empty()) y += para("Claude: " + s.said, x, y, right - x, F15, DIM, 2) + 8;
         y += 4;
     }
-    static const char* T[] = {"Code", "Commands", "Things made", "Today", "Overview"};
+    static const char* T[] = {"Code", "Commands", "Things made", "Today", "Overview", "Drawing"};
     float bx = x;
-    for (int i : {4, 0, 1, 2, 3}) bx += button(T[i], bx, y, tab == i, [i] { setTab(i); }, 42) + 8;
+    for (int i : {4, 0, 1, 2, 5, 3}) bx += button(T[i], bx, y, tab == i, [i] { setTab(i); }, 42) + 8;
+    if (const char* t = D.typing ? "Live writing: on" : "Live writing: off"; tab == 0 && bx + 24 + widthOf(t, F15) < right - (WW >= 1500 ? 350 : 0)) {
+        R b = rc(bx + 8, y, bx + 24 + widthOf(t, F15), y + 42);
+        text(t, b, F15, hot(b) ? TEXT : DIM, 1);
+        hit(b, [] { D.typing = !D.typing; redraw(); });
+    }
     y += 56;
     viewR = rc(x, y, right, HH - 12);
     if (WW >= 1500 && (tab < 2 || tab == 4)) {
@@ -1157,8 +1324,9 @@ static void draw() {
         if (l2.empty()) text(historyDone ? "No pictures, models, clips or sounds yet today." : "Still looking through today\xE2\x80\xA6", rc(px, py, right, py + 60), F13, FAINT);
     }
     viewH = viewR.bottom - viewR.top;
+    viewAll = viewR;
     clip(viewR);
-    if (tab == 4) drawOverview(viewR); else if (tab == 0) drawCode(viewR); else if (tab == 1) drawCmds(viewR); else if (tab == 2) drawMade(viewR); else drawToday(viewR);
+    if (tab == 5) drawArt(viewR); else if (tab == 4) drawOverview(viewR); else if (tab == 0) drawCode(viewR); else if (tab == 1) drawCmds(viewR); else if (tab == 2) drawMade(viewR); else drawToday(viewR);
     unclip();
     scrolled = false;
     // where we are in the list
@@ -1242,6 +1410,18 @@ static bool ensureTarget() {
     setSize();
     return true;
 }
+// The same page once more, but only inside the part that moves.
+static void drawMoving() {
+    std::lock_guard<std::mutex> l(D.mx);
+    auto keep = hits;
+    R r = animR;
+    animOn = false;
+    clip(r);
+    box(r, BG0);
+    if (tab == 0) drawCode(viewR); else if (tab == 5) drawArt(viewR);
+    unclip();
+    hits = std::move(keep);
+}
 static void paint() {
     PAINTSTRUCT ps;
     LARGE_INTEGER t0, t1, fq;
@@ -1249,7 +1429,13 @@ static void paint() {
     BeginPaint(hwnd, &ps);
     if (ensureTarget()) {
         rt->BeginDraw();
-        draw();
+        // when only something is moving, only that part is drawn again
+        float q = dpiF * zoomF;
+        bool part = onlyAnim && animOn && !viewing && scrollY[tab] <= 300 && ps.rcPaint.left >= (int)(animR.left * q) - 2 && ps.rcPaint.top >= (int)(animR.top * q) - 2 &&
+                    ps.rcPaint.right <= (int)(animR.right * q) + 2 && ps.rcPaint.bottom <= (int)(animR.bottom * q) + 2;
+        onlyAnim = false;
+        if (part) drawMoving(); else { animOn = false; draw(); }
+        if (animOn) SetTimer(hwnd, 9, 100, nullptr); else KillTimer(hwnd, 9);
         HRESULT hr = rt->EndDraw();
         if (stats && FAILED(hr)) printf("drawing failed: %08lx\n", (unsigned long)hr);
         BitBlt(ps.hdc, 0, 0, memW, memH, memDC, 0, 0, SRCCOPY);
@@ -1293,7 +1479,18 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         if (playerPlaying(player)) SetTimer(h, 7, 200, nullptr); else KillTimer(h, 7);
         redraw();
         return 0;
-    case WM_TIMER: if (w == 8) KillTimer(h, 8); if (!paused) redraw(); return 0;
+    case WM_TIMER:
+        if (w == 9) {
+            if (paused || !animOn) { KillTimer(h, 9); return 0; }
+            float q = dpiF * zoomF;
+            RECT a{(int)(animR.left * q), (int)(animR.top * q), (int)(animR.right * q) + 1, (int)(animR.bottom * q) + 1};
+            onlyAnim = true;
+            InvalidateRect(h, &a, FALSE);
+            return 0;
+        }
+        if (w == 8) KillTimer(h, 8);
+        if (!paused) redraw();
+        return 0;
     case WM_SHOWME: ShowWindow(h, IsIconic(h) ? SW_RESTORE : SW_SHOW); SetForegroundWindow(h); return 0;
     case WM_PAINT: paint(); return 0;
     case WM_ERASEBKGND: return 1;
@@ -1329,6 +1526,14 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         int before = hoverIx();
         R br0 = before >= 0 ? hits[before].r : R{};
         mouseX = GET_X_LPARAM(l) * k; mouseY = GET_Y_LPARAM(l) * k;
+        if (artDrag) {
+            artYaw += (GET_X_LPARAM(l) - dragAt.x) * 0.008f;
+            artPitch = std::clamp(artPitch + (GET_Y_LPARAM(l) - dragAt.y) * 0.008f, -1.5f, 1.5f);
+            dragAt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            artDirty = true;
+            redraw();
+            return 0;
+        }
         if (dragging) {
             int dx = GET_X_LPARAM(l) - dragAt.x, dy = GET_Y_LPARAM(l) - dragAt.y;
             dragAt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
@@ -1351,16 +1556,19 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         mouseX = GET_X_LPARAM(l) * k; mouseY = GET_Y_LPARAM(l) * k;
         int i = hoverIx();
         if (i >= 0) { auto f = hits[i].f; f(); return 0; }
+        if (!viewing && tab == 5 && artSolid && in(artR, mouseX, mouseY)) { artDrag = true; dragAt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; SetCapture(h); }
         if (viewing && (viewIt.kind == MModel || viewIt.kind == MPic)) { dragging = true; dragAt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)}; SetCapture(h); }
         return 0;
     }
     case WM_LBUTTONUP:
+        if (artDrag) { artDrag = false; ReleaseCapture(); artDirty = true; redraw(); }
         if (dragging) { dragging = false; ReleaseCapture(); meshDirty = true; redraw(); }
         return 0;
     case WM_MOUSEWHEEL: {
         float d = GET_WHEEL_DELTA_WPARAM(w) / 120.f;
         if (GetKeyState(VK_CONTROL) < 0) { zoomF = std::clamp(zoomF * (d > 0 ? 1.1f : 1 / 1.1f), 0.7f, 2.f); setSize(); meshDirty = true; redraw(); return 0; }
         if (viewing) { vzoom = std::clamp(vzoom * powf(1.15f, d), 0.3f, 12.f); meshDirty = true; redraw(); return 0; }
+        if (tab == 5 && artSolid && in(artR, mouseX, mouseY)) { artZoom = std::clamp(artZoom * powf(1.15f, d), 0.3f, 12.f); artDirty = true; redraw(); return 0; }
         scrollBy(-d * 110);
         return 0;
     }
@@ -1382,7 +1590,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (w == VK_PRIOR) scrollBy(-viewH * 0.85f);
         else if (w == VK_DOWN) scrollBy(80);
         else if (w == VK_UP) scrollBy(-80);
-        else if (w >= '1' && w <= '5') setTab(w == '1' ? 4 : (int)w - '2');
+        else if (w >= '1' && w <= '6') { static const int P[] = {4, 0, 1, 2, 5, 3}; setTab(P[w - '1']); }
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
@@ -1457,7 +1665,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         std::string a = U8(av[i]);
         auto next = [&] { return i + 1 < argc ? U8(av[++i]) : std::string(); };
         if (a == "--shot") shot = next();
-        else if (a == "--tab") tab = std::clamp(atoi(next().c_str()), 0, 4);
+        else if (a == "--tab") tab = std::clamp(atoi(next().c_str()), 0, 5);
         else if (a == "--pick") who = lower(next());
         else if (a == "--open") openPath = next();
         else if (a == "--w") sw = atoi(next().c_str());
@@ -1492,6 +1700,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     std::thread pv(previewWorker);
 
     if (!shot.empty()) {
+        still = true;
         readAll();
         ready = true;
         history();

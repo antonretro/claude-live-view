@@ -173,6 +173,7 @@ def build():
     g.send("rocket.obj", words="The rocket for the end of the level.")
     g.edit("scripts/player.gd", "    velocity.y += 980 * delta\n    if Input.is_action_just_pressed(\"jump\"):\n        velocity.y = -420", "    velocity.y += GRAVITY * delta\n    if is_on_floor():\n        late = 0.1\n    late -= delta\n    if Input.is_action_just_pressed(\"jump\") and late > 0:\n        velocity.y = JUMP")
     g.send("gate_opens.wav", "morning.png", "evening.png", words="Morning and evening, and the sound of the gate.")
+    lighthouse(g)
     g.t = time.time() - 40
     g.tool("Read", {"file_path": str(g.dir / "evening.png")}, "picture", took=2)
 
@@ -184,12 +185,33 @@ def build():
     return w, g
 
 
-def live(w):
+def lighthouse(s):
+    """The same calls Claude makes with the drawing tools."""
+    box = lambda x, y, z, w, h, d, c, **k: {"type": "box", "x": x, "y": y, "z": z, "w": w, "h": h, "d": d, "color": c, **k}
+    s.tool("mcp__live-view__build", {"title": "Lighthouse", "clear": True, "parts": [
+        {"type": "cylinder", "x": 0, "y": -0.3, "z": 0, "w": 9, "h": 0.6, "color": "#4f8f4a"},
+        {"type": "sphere", "x": 2.6, "y": 0, "z": 1.8, "w": 1.8, "h": 1.1, "color": "#8c8f98"},
+        {"type": "sphere", "x": -2.9, "y": 0, "z": 1.2, "w": 1.4, "h": 0.9, "color": "#7c7f88"}]}, "Built: 3 pieces.", took=1)
+    s.tool("mcp__live-view__build", {"parts": [
+        {"type": "cylinder", "x": 0, "y": 0.6 + i * 1.2, "z": 0, "w": 2.6 - i * 0.22, "h": 1.2, "color": ("#f2efe8", "#c8413b")[i % 2]} for i in range(5)]}, "Built: 5 pieces.", took=1)
+    s.tool("mcp__live-view__build", {"parts": [
+        {"type": "cylinder", "x": 0, "y": 6.1, "z": 0, "w": 2.3, "h": 0.2, "color": "#3b3f4a"},
+        {"type": "cylinder", "x": 0, "y": 6.7, "z": 0, "w": 1.1, "h": 1.0, "color": "#ffd75e"},
+        {"type": "cone", "x": 0, "y": 7.7, "z": 0, "w": 1.8, "h": 1.0, "color": "#c8413b"},
+        box(0, 0.55, 1.3, 0.7, 1.1, 0.2, "#5a3b28"),
+        box(-2.6, 0.7, -1.6, 2.0, 1.4, 1.6, "#e8dcc4", turn=25), box(-2.6, 1.5, -1.6, 2.3, 0.25, 1.9, "#8b4a3a", turn=25)]}, "Built: 6 pieces.", took=1)
+
+
+def live(w, g):
     """New steps every few seconds, as if somebody is working."""
     for i in range(1, 200):
         time.sleep(5)
-        w.t = time.time()
-        w.edit("src/chart.ts", "const gap = %d;" % (i + 7), "const gap = %d;  // a little more air" % (i + 8))
+        w.t = g.t = time.time()
+        if i % 6 == 0:
+            lighthouse(g)
+        else:
+            w.write("src/part%d.ts" % i, "// Rain for hour %d to %d\n" % (i, i + 1) + "".join(
+                "export function hour%d(chance: number, wind: number): string {\n  const drops = Math.round(chance * %d);\n  return wind > %d ? 'storm' : drops + ' mm';\n}\n\n" % (i * 10 + k, k + 4, 30 + k) for k in range(4)))
 
 
 if __name__ == "__main__":
@@ -198,5 +220,5 @@ if __name__ == "__main__":
         old.unlink()
     w, g = build()
     if "--shot" not in sys.argv:
-        threading.Thread(target=live, args=(w,), daemon=True).start()
+        threading.Thread(target=live, args=(w, g), daemon=True).start()
     sys.exit(subprocess.call([str(ROOT / "ClaudeLiveView.exe"), "--claude", str(CLAUDE), *sys.argv[1:]]))

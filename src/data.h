@@ -1,7 +1,7 @@
 // What Claude is doing: reads the session files and turns them into plain
 // sentences, code changes, commands, made things and a timeline.
 #pragma once
-#include "util.h"
+#include "art.h"
 #include <deque>
 #include <functional>
 #include <map>
@@ -14,7 +14,7 @@ struct DiffLine { char k; int no; std::string t; };   // k: '+', '-', ' ' or '@'
 
 struct CodeEv {
     u64 id = 0;
-    i64 ts = 0;
+    i64 ts = 0, born = 0;                 // born: when it arrived here while it was fresh
     std::string tool, path, file, verb, note;
     int add = 0, del = 0;
     bool script = false, helper = false, open = false;
@@ -69,6 +69,7 @@ struct Sess {
     bool thinking = false, turnOver = true;
     int steps = 0;                        // tools used since the last message
     std::deque<CodeEv> code;              // newest first
+    std::deque<Canvas> art;               // newest first
     std::deque<CmdEv> cmds;               // newest first
     std::deque<TimeEv> time;              // newest first
     std::map<std::string, i64> scanned;   // folder -> last look
@@ -88,6 +89,7 @@ struct Data {
     bool flagOn = false;
     // from settings.ini, all optional
     std::string busyPath, flagPath, flagText;
+    bool typing = true;
     void settings(const std::string& file);
     u64 version = 0;
     u64 nextId = 1;
