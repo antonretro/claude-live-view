@@ -26,14 +26,14 @@ static const char* TOOLS = R"J([
 "text":{"type":"string"},"size":{"type":"number","description":"Height of the text"},
 "color":{"type":"string","description":"Colour of the line or text, such as #202020"},"fill":{"type":"string","description":"Colour inside"},"thickness":{"type":"number"}},
 "required":["type"]}}},"required":["shapes"]}},
-{"name":"build","description":"Build a 3D model from simple parts while the user watches it live in the Claude Live View window and can turn it. Parts appear one after another in the order given. Call it several times with a few parts each, from the ground up. y is up; x, y, z is the middle of a part.",
+{"name":"build","description":"Build a 3D model from simple parts while the user watches it live in the Claude Live View window and can turn it. Parts appear one after another in the order given. Call it several times with a few parts each, from the ground up. y is up; x, y, z is the middle of a part. Parts should touch or overlap a little. A cone points up; tilt 90 points it to -x, tilt -90 to +x, and turn then swings it around: tilt -90 with turn -90 points to +z, the front.",
 "inputSchema":{"type":"object","properties":{
 "title":{"type":"string","description":"Short name of the model. Another title starts a new one; the same title or none adds to the last one."},
 "clear":{"type":"boolean","description":"Start with nothing"},
 "parts":{"type":"array","items":{"type":"object","properties":{
 "type":{"type":"string","enum":["box","sphere","cylinder","cone"]},
 "x":{"type":"number"},"y":{"type":"number"},"z":{"type":"number"},
-"w":{"type":"number","description":"Width"},"h":{"type":"number","description":"Height"},"d":{"type":"number","description":"Depth, the same as the width if left out"},
+"w":{"type":"number","description":"Width"},"h":{"type":"number","description":"Height. A sphere is round when only w is given."},"d":{"type":"number","description":"Depth, the same as the width if left out"},
 "turn":{"type":"number","description":"Degrees around the upright axis"},"tilt":{"type":"number","description":"Degrees leaning to the side"},
 "color":{"type":"string","description":"Such as #c04030"}},"required":["type"]}}},"required":["parts"]}}])J";
 

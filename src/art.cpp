@@ -76,7 +76,7 @@ bool addArt(const J& in, Canvas& c, std::string& why, int& added) {
         else if (t == "cone") p.k = Part::Cone;
         else { why = here + "unknown type. Use box, sphere, cylinder or cone."; return false; }
         p.at3 = {num(j["x"], 0), num(j["y"], 0), num(j["z"], 0)};
-        p.size = {num(j["w"], 1), num(j["h"], 1), num(j["d"], num(j["w"], 1))};
+        p.size = {num(j["w"], 1), num(j["h"], p.k == Part::Sphere ? num(j["w"], 1) : 1), num(j["d"], num(j["w"], 1))};
         if (p.size.x <= 0 || p.size.y <= 0 || p.size.z <= 0) { why = here + "w, h and d must be above 0."; return false; }
         p.turn = num(j["turn"], 0); p.tilt = num(j["tilt"], 0);
         if (j["color"].is(J::Str) && !colour(j["color"], p.color)) { why = here + "a colour looks like #ffcc00 or red."; return false; }

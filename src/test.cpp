@@ -49,6 +49,18 @@ int selfTest() {
     check(has(call("draw", "{\"shapes\":[{\"type\":\"circle\",\"x\":5,\"y\":5,\"r\":3,\"fill\":\"#fc0\"}]}"), "Drawn: 1 piece."), "draws a circle");
     check(has(call("draw", "{\"shapes\":[{\"type\":\"polygon\",\"points\":[[1,2]]}]}"), "isError"), "refuses a broken shape");
     check(has(call("build", "{\"parts\":[{\"type\":\"box\",\"w\":2},{\"type\":\"cone\"}]}"), "Built: 2 pieces."), "builds two parts");
+    Canvas ball;
+    std::string why;
+    int k;
+    check(parseJson("{\"parts\":[{\"type\":\"sphere\",\"w\":3}]}", j) && addArt(j, ball, why, k) && ball.parts[0].size.y == 3 && ball.parts[0].size.z == 3, "a ball with one size is round");
+    check(parseJson("{\"clear\":true,\"parts\":[{\"type\":\"cone\",\"h\":4,\"tilt\":-90,\"turn\":-90}]}", j), "reads a lying cone");
+    Canvas lying;
+    Mesh lm;
+    addArt(j, lying, why, k);
+    partsMesh(lying, 0, lm);
+    float tip = -9, wide = 0;
+    for (auto& v : lm.v) { if (v.p.z > tip) tip = v.p.z; if (v.p.z < -1.9f) wide = std::max(wide, std::abs(v.p.x)); }
+    check(tip > 1.9f && wide > 0.4f, "a cone with tilt -90 and turn -90 points to the front");
     check(mcpAnswer("{\"method\":\"notifications/initialized\"}").empty(), "stays quiet when no answer is wanted");
     printf(bad ? "%d checks failed\n" : "All checks passed\n", bad);
     fflush(stdout);
