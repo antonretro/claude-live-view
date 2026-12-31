@@ -403,6 +403,40 @@ Sess* Data::byFile(const std::string& f) {
     for (auto& s : ss) if (!_stricmp(s->file.c_str(), f.c_str())) return s.get();
     return nullptr;
 }
+// Claude names its folder after the place where a session started, with every
+// sign replaced by "-". This finds the real folder again: "C--My-Work-app" is
+// C:/My Work/app or C:/My/Work-app, whichever exists.
+static std::string coded(const std::string& p) {
+    std::string r;
+    for (size_t i = 0; i < p.size(); i++) if (((unsigned char)p[i] & 0xC0) != 0x80) r += isalnum((unsigned char)p[i]) ? (char)tolower((unsigned char)p[i]) : '-';
+    return r;
+}
+static std::string realFolder(const std::string& dir, const std::string& rest, int& budget) {
+    std::vector<std::string> fit;
+    listDir(dir, "*", [&](const std::string& n, const WIN32_FIND_DATAW& d) {
+        if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return;
+        std::string c = coded(n);
+        if (rest == c || startsWith(rest, c + "-")) fit.push_back(n);
+    });
+    std::sort(fit.begin(), fit.end(), [](auto& a, auto& b) { return a.size() > b.size(); });
+    for (auto& n : fit) {
+        if (coded(n).size() == rest.size()) return dir + "\\" + n;
+        if (--budget < 0) return "";
+        if (auto r = realFolder(dir + "\\" + n, rest.substr(coded(n).size() + 1), budget); !r.empty()) return r;
+    }
+    return "";
+}
+static std::string startFolder(const std::string& project) {
+    if (project.size() < 4 || project.substr(1, 2) != "--") return "";
+    static std::mutex m;
+    static std::map<std::string, std::string> known;
+    std::lock_guard<std::mutex> l(m);
+    auto it = known.find(project);
+    if (it != known.end()) return it->second;
+    int budget = 40;
+    return known[project] = realFolder(project.substr(0, 1) + ":", lower(project.substr(3)), budget);
+}
+
 Sess* Data::addFile(const std::string& f) {
     if (Sess* s = byFile(f)) return s;
     auto s = std::make_unique<Sess>();
@@ -420,6 +454,7 @@ Sess* Data::addFile(const std::string& f) {
         s->idx = (int)ss.size();
     }
     s->project = fileName(parentDir(f));
+    if (!s->isHelperFile) s->startDir = startFolder(s->project);
     ss.push_back(std::move(s));
     return ss.back().get();
 }
@@ -1172,11 +1207,24 @@ void Data::readOutputs(bool) {
 
 // ---------------------------------------------------------- plain sentences
 
-int Data::helpers(const Sess& s) const {
-    int n = 0;
+std::vector<const Sess*> Data::helpersOf(const Sess& s) const {
+    std::vector<const Sess*> v;
     i64 now = nowMs();
-    for (auto& h : ss) if (h->parent == s.idx && !h->turnOver && now - h->last < 5 * 60000) n++;
-    return n;
+    for (auto& h : ss) if (h->parent == s.idx && !h->turnOver && now - h->last < 5 * 60000) v.push_back(h.get());
+    return v;
+}
+int Data::helpers(const Sess& s) const { return (int)helpersOf(s).size(); }
+std::string Data::projectOf(const Sess& s0) const {
+    const Sess& s = s0.parent >= 0 ? *ss[s0.parent] : s0;
+    std::string at = s.startDir.empty() ? s.cwd : s.startDir;
+    std::string l = lower(at);
+    if (has(l, "\\scratch-workspaces\\") || has(lower(s.project), "-scratch-workspaces-")) return "No project folder";
+    if (size_t k = l.find("\\.claude\\worktrees\\"); k != std::string::npos) at.resize(k);
+    if (size_t k = l.find("\\.claude-worktrees\\"); k != std::string::npos) at.resize(k);
+    std::string home = parentDir(parentDir(projects));
+    if (lower(at) == lower(home)) return "Home folder";
+    std::string n = fileName(at);
+    return n.empty() ? s.project : n;
 }
 static int jobs(const Sess& s) {
     int n = 0;

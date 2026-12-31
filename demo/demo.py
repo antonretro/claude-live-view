@@ -113,6 +113,23 @@ class Session:
                      toolUseResult={"stdout": out, "stderr": ""} if name == "Bash" else {})
             self.t += 9
 
+    def background(self, words, command):
+        """A command that goes on by itself."""
+        self.tool("Bash", {"command": command, "description": words}, took=0, done=False)
+        self.row("user", {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_%s_%d" % (self.id[:8], self.n), "content": "It runs in the background."}]},
+                 toolUseResult={"stdout": "", "stderr": "", "backgroundTaskId": "job%d" % self.n})
+        self.t += 5
+
+    def helper(self, words, tool, args):
+        """A helper agent of this session, busy with one thing."""
+        main, self.n = self.file, self.n + 1
+        self.file = main.with_suffix("") / "subagents" / ("agent-%d.jsonl" % self.n)
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        self.file.write_text("")
+        self.row("user", {"role": "user", "content": words})
+        self.tool(tool, args, took=0, done=False)
+        self.file = main
+
     def say(self, text):
         self.row("assistant", {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]})
 
@@ -139,6 +156,10 @@ def build():
     w.edit("src/day.ts", "  const label = date.toDateString();\n  return { label, high, low };", "  const label = date.toLocaleDateString(locale, { weekday: 'long' });\n  const rain = Math.round(chance * 100);\n  return { label, high, low, rain };")
     w.send("week.png", words="The week page with warm colours for warm days.")
     w.edit("src/chart.ts", "const top = 220 - day.high * 4;\nctx.fillStyle = 'orange';\nctx.fillRect(x, top, 40, 220 - top);", "const top = 220 - day.high * scale;\nconst warm = ctx.createLinearGradient(0, top, 0, 220);\nwarm.addColorStop(0, '#ffb240');\nwarm.addColorStop(1, '#ec5460');\nctx.fillStyle = warm;\nctx.fillRect(x, top, 40, 220 - top);")
+    w.t = time.time() - 30
+    w.background("Phone simulator", "npm run simulator")
+    w.helper("Check the colours", "Grep", {"pattern": "orange"})
+    w.helper("Read about rain charts", "WebSearch", {"query": "rain chart examples"})
     w.t = time.time() - 12
     w.run("Building the app for the phone", "npm run build", "", took=0, done=False)
 

@@ -414,7 +414,7 @@ static double drawMs = 0, drawMax = 0;
 struct Hit { R r; std::function<void()> f; };
 static std::vector<Hit> hits;
 static R clipNow;
-static int sel = -1, tab = 0, madeFilter = -1;
+static int sel = -1, tab = 4, madeFilter = -1;
 static float scrollY[5] = {}, sideScroll = 0, contentH = 0, viewH = 0, sideH = 0;
 static R viewR, sideR;
 static u64 anchorId = 0;
@@ -531,7 +531,7 @@ static std::string lenText(double s) { char t[32]; snprintf(t, sizeof t, "%d:%02
 static const char* kindName(MadeKind k) { return k == MPic ? "Picture" : k == MModel ? "3D model" : k == MClip ? "Clip" : k == MSound ? "Sound" : "File"; }
 static Col kindCol(MadeKind k) { return k == MPic ? BLUE : k == MModel ? VIOLET : k == MClip ? WARNC : OKC; }
 static Col moodCol(Mood m) { return m == Working ? OKC : m == WaitsPc || m == WaitsJob ? WARNC : m == WaitsYou ? BLUE : FAINT; }
-static std::string nameOf(const Sess& s) { return s.name.empty() ? s.project : s.name; }
+static std::string nameOf(const Sess& s) { return s.name.empty() ? "Session in " + D.projectOf(s) : s.name; }
 static const Sess& topOf(const Sess& s) { return s.parent >= 0 ? *D.ss[s.parent] : s; }
 static bool mine(const Sess& s) { return sel < 0 || s.idx == sel || s.parent == sel; }
 
@@ -882,11 +882,11 @@ static void drawToday(R v) {
     contentH = y - y0;
 }
 
-static void drawSide(R r) {
-    clip(r);
+// Every session of today in every project, the ones at work first.
+static std::vector<Sess*> sessionList(int& busy, int& wait) {
     std::vector<Sess*> v;
     i64 mid = midnightMs();
-    int busy = 0, wait = 0;
+    busy = wait = 0;
     for (auto& s : D.ss) {
         if (s->isHelperFile || (!s->live && s->last < mid)) continue;
         if (!s->live && s->time.empty() && s->cmds.empty()) continue;
@@ -900,9 +900,79 @@ static void drawSide(R r) {
         int x = ord(D.mood(*a)), y = ord(D.mood(*b));
         return x != y ? x < y : x == Earlier ? a->last > b->last : a->idx < b->idx;
     });
+    return v;
+}
+// what a session is doing, or how it ended
+static std::string lineOf(const Sess& s, Mood m, i64* since) {
+    std::string line = D.sentence(s, since);
+    if (m == Earlier) line = s.recap.empty() ? s.said : s.recap;
+    if (m == Finished && line == "Finished" && !s.recap.empty()) line = "Finished: " + s.recap;
+    return line;
+}
+
+static void drawOverview(R v) {
+    int busy, wait;
+    auto all = sessionList(busy, wait);
+    if (sel >= 0) std::erase_if(all, [](Sess* s) { return s->idx != sel; });
+    float w = v.right - v.left, y = v.top - scrollY[4], y0 = y;
+    int cols = sel >= 0 ? 1 : std::max(1, (int)((w + 14) / 460));
+    float cw = (w - (cols - 1) * 14) / cols;
+    struct Row { std::string head, text; Col c; };
+    for (size_t i = 0; i < all.size();) {
+        // one line of cards: as tall as the tallest of them
+        float tall = 0;
+        for (int pass = 0; pass < 2; pass++) for (int c = 0; c < cols && i + c < all.size(); c++) {
+            const Sess& s = *all[i + c];
+            Mood m = D.mood(s);
+            i64 since = 0;
+            std::string line = lineOf(s, m, &since);
+            std::vector<Row> rows;
+            auto hs = D.helpersOf(s);
+            for (size_t k = 0; k < hs.size() && k < 4; k++) rows.push_back({"Helper", hs[k]->running.empty() ? "Thinking about the next step" : hs[k]->running.back().sentence, VIOLET});
+            if (hs.size() > 4) rows.push_back({"", "and " + std::to_string(hs.size() - 4) + " more helpers", VIOLET});
+            int bg = 0;
+            for (auto& q : s.cmds) if (q.st == CmdEv::Background && ++bg <= 4) rows.push_back({"In the background", q.desc, WARNC});
+            if (bg > 4) rows.push_back({"", "and " + std::to_string(bg - 4) + " more in the background", WARNC});
+            if (!s.code.empty() && m != Earlier) {
+                auto& e = s.code.front();
+                rows.push_back({"Last code", (e.script && !e.note.empty() ? e.note : e.file) + "  " + clockText(e.ts), DIM});
+            }
+            float x = v.left + c * (cw + 14), in = cw - 36, lh = para(line, 0, 0, in, F17, TEXT, 3, false), h = 74 + lh + (rows.empty() ? 0 : 8) + rows.size() * 24 + 12;
+            if (!pass) { tall = std::max(tall, h); continue; }
+            if (y + tall < v.top || y > v.bottom) continue;
+            R r = rc(x, y, x + cw, y + tall);
+            bool dim = m == Earlier;
+            box(r, hot(r) ? c8(30, 30, 34) : BG1, 10);
+            static const char* W[] = {"Working", "Waits for the PC", "Waits for a job", "Waits for you", "Finished", "Earlier today"};
+            std::string state = std::string(W[m]) + "  " + clockText(since);
+            float sw = widthOf(state, F13) + 26;
+            box(rc(r.right - 18 - sw, y + 20, r.right - 8 - sw, y + 30), moodCol(m), 5);
+            text(state, rc(r.right - 14 - sw, y + 12, r.right - 18, y + 38), F13, dim ? FAINT : DIM, 2);
+            text(nameOf(s), rc(x + 18, y + 10, r.right - 32 - sw, y + 38), F17B, dim ? DIM : TEXT);
+            text(D.projectOf(s), rc(x + 18, y + 38, r.right - 18, y + 62), F15, dim ? FAINT : BLUE);
+            float ly = y + 68 + para(line, x + 18, y + 66, in, F17, dim ? DIM : TEXT, 3) + 8;
+            for (auto& q : rows) {
+                float hw = q.head.empty() ? 0 : widthOf(q.head, F13) + 10;
+                text(q.head, rc(x + 18, ly, x + 18 + hw + 4, ly + 24), F13, q.c);
+                text(q.text, rc(x + 18 + hw, ly, r.right - 18, ly + 24), F15, DIM);
+                ly += 24;
+            }
+            int idx = s.idx;
+            hit(r, [idx] { pick(idx); setTab(0); });
+        }
+        y += tall + 14;
+        i += cols;
+    }
+    if (all.empty()) text(ready ? "No Claude session was used on this PC today." : "Looking for sessions\xE2\x80\xA6", rc(v.left, v.top + 40, v.right, v.top + 80), F17, DIM, 1);
+    contentH = y - y0;
+}
+static void drawSide(R r) {
+    clip(r);
+    int busy, wait;
+    auto v = sessionList(busy, wait);
     float y = r.top - sideScroll, y0 = y;
     auto card = [&](int idx, const std::string& name, const std::string& line, const std::string& sub, Col dot, bool dim) {
-        float lh = para(line, 0, 0, r.right - r.left - 56, F15, DIM, 2, false), h = 46 + lh + (sub.empty() ? 0 : 22) + 10;
+        float lh = para(line, 0, 0, r.right - r.left - 62, F15, DIM, 2, false), h = 46 + lh + (sub.empty() ? 0 : 22) + 10;
         R c = rc(r.left, y, r.right - 6, y + h);
         bool on = sel == idx;
         if (y + h > r.top && y < r.bottom) {
@@ -931,10 +1001,8 @@ static void drawSide(R r) {
             sect = k;
         }
         i64 since = 0;
-        std::string line = D.sentence(*s, &since), sub;
-        if (m == Earlier) line = s->recap.empty() ? s->said : s->recap;
-        if (m == Finished && line == "Finished" && !s->recap.empty()) line = "Finished: " + s->recap;
-        sub = (m == Working || m == WaitsPc || m == WaitsYou || m == WaitsJob ? "since " : "") + clockText(since);
+        std::string line = lineOf(*s, m, &since), sub = D.projectOf(*s) + "   \xC2\xB7   ";
+        sub += (m == Working || m == WaitsPc || m == WaitsYou || m == WaitsJob ? "since " : "") + clockText(since);
         int h = D.helpers(*s);
         if (h) sub += "   \xC2\xB7   " + std::to_string(h) + (h == 1 ? " helper working" : " helpers working");
         card(s->idx, nameOf(*s), line, sub, moodCol(m), m == Earlier);
@@ -1046,7 +1114,7 @@ static void draw() {
     if (sel < 0) {
         text("Everything", rc(x, y, right, y + 40), F28, TEXT);
         y += 46;
-        text("All sessions together, the newest on top.", rc(x, y, right, y + 26), F17, DIM);
+        text("Every session in every project on this PC.", rc(x, y, right, y + 26), F17, DIM);
         y += 34;
     } else {
         Sess& s = *D.ss[sel];
@@ -1069,12 +1137,12 @@ static void draw() {
         if (!s.said.empty()) y += para("Claude: " + s.said, x, y, right - x, F15, DIM, 2) + 8;
         y += 4;
     }
-    static const char* T[] = {"Code", "Commands", "Things made", "Today"};
+    static const char* T[] = {"Code", "Commands", "Things made", "Today", "Overview"};
     float bx = x;
-    for (int i = 0; i < 4; i++) bx += button(T[i], bx, y, tab == i, [i] { setTab(i); }, 42) + 8;
+    for (int i : {4, 0, 1, 2, 3}) bx += button(T[i], bx, y, tab == i, [i] { setTab(i); }, 42) + 8;
     y += 56;
     viewR = rc(x, y, right, HH - 12);
-    if (WW >= 1500 && tab < 2) {
+    if (WW >= 1500 && (tab < 2 || tab == 4)) {
         auto l2 = madeList(-1);
         float pw = 330, px = right - pw, th = pw * 0.6f + 58, py = y;
         viewR.right = px - 20;
@@ -1090,7 +1158,7 @@ static void draw() {
     }
     viewH = viewR.bottom - viewR.top;
     clip(viewR);
-    if (tab == 0) drawCode(viewR); else if (tab == 1) drawCmds(viewR); else if (tab == 2) drawMade(viewR); else drawToday(viewR);
+    if (tab == 4) drawOverview(viewR); else if (tab == 0) drawCode(viewR); else if (tab == 1) drawCmds(viewR); else if (tab == 2) drawMade(viewR); else drawToday(viewR);
     unclip();
     scrolled = false;
     // where we are in the list
@@ -1099,10 +1167,11 @@ static void draw() {
         box(rc(viewR.right + 5, t, viewR.right + 11, t + h), c8(70, 70, 78), 3);
     }
     if (scrollY[tab] > 300) {
-        float w = widthOf("Back to the newest", F15B) + 32, cx = (viewR.left + viewR.right) / 2;
+        const char* up = tab == 4 ? "Back to the top" : "Back to the newest";
+        float w = widthOf(up, F15B) + 32, cx = (viewR.left + viewR.right) / 2;
         R b = rc(cx - w / 2, viewR.top + 8, cx + w / 2, viewR.top + 46);
         box(b, RED, 19);
-        text("Back to the newest", b, F15B, c8(255, 255, 255), 1);
+        text(up, b, F15B, c8(255, 255, 255), 1);
         hit(b, [] { scrollY[tab] = 0; redraw(); });
         std::rotate(hits.begin(), hits.end() - 1, hits.end());
     }
@@ -1313,7 +1382,7 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         else if (w == VK_PRIOR) scrollBy(-viewH * 0.85f);
         else if (w == VK_DOWN) scrollBy(80);
         else if (w == VK_UP) scrollBy(-80);
-        else if (w >= '1' && w <= '4') setTab((int)w - '1');
+        else if (w >= '1' && w <= '5') setTab(w == '1' ? 4 : (int)w - '2');
         return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
@@ -1388,7 +1457,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         std::string a = U8(av[i]);
         auto next = [&] { return i + 1 < argc ? U8(av[++i]) : std::string(); };
         if (a == "--shot") shot = next();
-        else if (a == "--tab") tab = std::clamp(atoi(next().c_str()), 0, 3);
+        else if (a == "--tab") tab = std::clamp(atoi(next().c_str()), 0, 4);
         else if (a == "--pick") who = lower(next());
         else if (a == "--open") openPath = next();
         else if (a == "--w") sw = atoi(next().c_str());

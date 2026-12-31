@@ -55,6 +55,7 @@ enum Mood { Working, WaitsPc, WaitsJob, WaitsYou, Finished, Earlier };
 struct Sess {
     int idx = 0;
     std::string id, name, cwd, file, status, project;
+    std::string startDir;                 // the real folder behind "project", if it still exists
     unsigned pid = 0;
     bool live = false, isHelperFile = false;
     int parent = -1;                      // helper files report to this session
@@ -119,6 +120,8 @@ struct Data {
     void addMade(Sess& s, const std::string& path, i64 notBefore, bool direct);
     Mood mood(const Sess& s) const;
     std::string sentence(const Sess& s, i64* since) const;
+    std::string projectOf(const Sess& s) const;                // the folder it works in, by name
+    std::vector<const Sess*> helpersOf(const Sess& s) const;   // helpers at work now
     int helpers(const Sess& s) const;
 
     void startTool(Sess& s, const J& b, i64 ts, bool live);

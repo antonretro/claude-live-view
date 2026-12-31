@@ -3,17 +3,20 @@
 A small Windows program that shows what [Claude Code](https://claude.com/claude-code) is doing right now, and what it is making.
 It only reads. It never changes a file and never steers a session.
 
-![Code page](docs/code.png)
+![Overview](docs/overview.png)
 
 *The pictures on this page show made-up projects.*
 
 ## What you see
 
-- **Left:** every session by name, with one plain sentence about what it is doing, and whether it waits for you.
+- **Left:** every session in every project, with one plain sentence about what it is doing, and whether it waits for you.
+- **Overview:** the same sessions as cards, with the project, the helpers and the commands that run in the background. Click one to follow it.
 - **Code:** what is written and changed, newest on top. Red lines went out, green lines came in.
 - **Commands:** what each command is for in plain words, and its latest output. Click one to see the exact command.
 - **Things made:** pictures, 3D models, clips and sounds. Click one to see it large, turn it or play it.
 - **Today:** the day as a simple list.
+
+![Code page](docs/code.png)
 
 ![Things made](docs/made.png)
 
@@ -30,7 +33,7 @@ Windows does not let a program pin itself to the taskbar. Right-click its icon t
 
 | Key | What it does |
 | --- | --- |
-| 1 to 4 | Go to a page |
+| 1 to 5 | Go to a page |
 | Wheel, arrows, Page Up, Page Down, Home | Scroll |
 | Ctrl and + or - or 0 | Larger, smaller or normal text |
 | Left, Right | Next thing in the large view |
@@ -63,10 +66,17 @@ Measured on one 12-thread PC with several sessions working:
 
 | | Processor | Memory |
 | --- | --- | --- |
-| Window open | 0.9 to 1.6 % of one core | 44 to 47 MB |
-| Minimised | 0 % | 37 to 41 MB |
+| Window open | 0.9 to 2.7 % of one core | 44 to 47 MB |
+| Minimised | 0 % | 37 to 45 MB |
 
-With three copies running on a busy PC, each took up to 5.6 % of one core. Starting up takes 1 to 3 seconds of processor time.
+With the processor at 100 % from other work, it took up to 6.7 % of one core and 50 MB. Starting up takes 1 to 3 seconds of processor time.
+
+## What it covers
+
+- Every Claude Code session on this PC, in every project: from the desktop app, a terminal or a code editor. Helper agents, background commands and scheduled runs on this PC are part of that.
+- **Not normal chats in the desktop app or on claude.ai.** They live on Anthropic's servers. What the app keeps of them on the PC lies together with your sign-in, so this program does not touch it.
+- **Not Cowork tasks.** Not supported: there were none on the PC where this was made, so it could not be tested.
+- **Not cloud sessions, or work on another computer or phone.** Their files are not on this PC.
 
 ## What it cannot show
 
